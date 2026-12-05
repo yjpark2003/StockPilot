@@ -3,7 +3,6 @@
 import asyncio
 import os
 import sys
-import yaml
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -11,6 +10,7 @@ from typing import Optional
 # 프로젝트 루트를 path에 추가
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from config.stock_files import load_config
 from analyzers import WeeklyAnalyzer
 from analyzers.period import (
     WeeklyPeriod,
@@ -35,32 +35,13 @@ def load_env():
                     os.environ.setdefault(key.strip(), value.strip())
 
 
-def load_config(market: str = "domestic"):
-    """설정 파일 로드 (로컬 > 기본 순서로 적용)"""
-    base_dir = os.path.join(os.path.dirname(__file__), "..", "config")
-    
-    if market == "foreign":
-        filename = "foreign_stocks.yaml"
-    else:
-        filename = "stocks.yaml"
-    
-    # 로컬 전용 설정 먼저 확인
-    local_path = os.path.join(base_dir, "local", filename)
-    if os.path.exists(local_path):
-        config_path = local_path
-    else:
-        config_path = os.path.join(base_dir, filename)
-    
-    with open(config_path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
-
-
 async def run_analysis(
     market: str = "all",
     with_dart: bool = False,
     progress_callback=None,
     period: Optional[WeeklyPeriod] = None,
     stage_callback=None,
+    configs=None,
 ):
     """전체 분석 실행
 
@@ -70,7 +51,7 @@ async def run_analysis(
     load_env()  # .env 파일 로드
 
     # 설정 로드
-    domestic_config = load_config("domestic")
+    domestic_config = configs["domestic"] if configs is not None else load_config("domestic")
 
     # DART API 키 로드 (옵션인 경우에만)
     dart_api_key = ""
@@ -114,7 +95,7 @@ async def run_analysis(
             domestic_stocks = domestic_config.get("stocks", [])
             total_stocks += len(domestic_stocks)
         if market in ("all", "foreign"):
-            foreign_config = load_config("foreign")
+            foreign_config = configs["foreign"] if configs is not None else load_config("foreign")
             foreign_stocks = foreign_config.get("foreign_stocks", [])
             total_stocks += len(foreign_stocks)
 
@@ -127,8 +108,6 @@ async def run_analysis(
 
         # 해외 종목 분석
         if market in ("all", "foreign"):
-            foreign_config = load_config("foreign")
-            foreign_stocks = foreign_config.get("foreign_stocks", [])
             print(f"\n[해외] 분석 대상: {', '.join([s['name'] for s in foreign_stocks])}")
             all_results["foreign"] = await analyzer.analyze_all(foreign_stocks, "foreign", current_idx, total_stocks)
 
@@ -147,8 +126,9 @@ async def run_analysis(
                 all_results['benchmarks'][key] = {'name': label, 'error': str(exc)}
 
         # 리포트 생성
-        counts = {'complete': 0, 'partial': 0, 'failed': 0}
+        counts = {'complete': 0, 'partial': 0, 'failed': 0, 'timeouts': 0}
         for result in all_results['domestic'] + all_results['foreign']:
+            counts['timeouts'] += sum(stage.get('status') == 'timeout' for stage in result.get('collection_status', {}).values())
             counts[result.get('analysis_status', 'failed' if result.get('error') else 'complete')] += 1
         all_results['collection_summary'] = counts
         if stage_callback:

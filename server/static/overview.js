@@ -160,5 +160,11 @@
     }
   });
   $('calendar-year').addEventListener('change',() => loadCalendar(Number($('calendar-year').value),calendarView.month));
+  $('reset-comparison').onclick = () => {
+    market = 'all';
+    $('stock-query').value = '';
+    $('stock-type').value = 'all';
+    render();
+  };
   load(initialParams.get('report_date'),true);
 })();

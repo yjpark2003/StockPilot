@@ -1,0 +1,25 @@
+.cal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 24px 0 12px; }
+.cal-head h2 { font-size: 18px; color: var(--text); margin: 0; }
+.cal-head .cal-meta { font-size: 13px; color: var(--text-secondary); }
+.no-reports { text-align: center; padding: 60px; color: var(--text-faint); }
+
+/* 분석 구간 지정 패널 */
+.run-panel { margin: 0 0 22px; padding: 16px 18px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+.run-panel h2 { font-size: 16px; margin: 0 0 4px; color: var(--text); }
+.run-panel .hint { font-size: 12.5px; color: var(--text-secondary); margin: 0 0 12px; }
+.run-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 10px; align-items: end; }
+.run-field { display: flex; flex-direction: column; gap: 4px; }
+.run-field label { font-size: 12px; color: var(--text-secondary); font-weight: 600; }
+.run-field select, .run-field input { font: inherit; font-size: 14px; padding: 7px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-subtle); color: var(--text); min-width: 0; }
+.run-field select:focus, .run-field input:focus { outline: 2px solid var(--primary); outline-offset: 1px; }
+.run-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
+.run-actions .btn { padding: 8px 14px; font-size: 14px; }
+.run-preview { flex: 1 1 240px; min-width: 0; font-size: 13px; color: var(--text-secondary); }
+.run-preview strong { color: var(--text); }
+.run-preview.is-custom { color: var(--text); }
+.run-preview .pv-badge { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 7px; margin-right: 6px; border-radius: 999px; background: rgba(158, 158, 158, .18); color: #5f6368; vertical-align: middle; }
+.run-preview.is-custom .pv-badge { background: rgba(25, 118, 210, .14); color: #1565c0; }
+[data-theme="dark"] .run-preview .pv-badge { background: rgba(174, 174, 174, .18); color: #bdbdbd; }
+[data-theme="dark"] .run-preview.is-custom .pv-badge { background: rgba(66, 165, 245, .18); color: #90caf9; }
+.run-panel details { margin-top: 12px; }
+.run-panel summary { font-size: 13px; color: var(--text-secondary); cursor: pointer; }

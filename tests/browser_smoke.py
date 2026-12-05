@@ -54,6 +54,7 @@ async def main():
                     assert await page.locator('#recent-reports').count() == 0
                     assert await page.locator('#analysis').count() == 0
                     initial_date = await page.locator('#report-date').input_value()
+                    await page.locator('.report-calendar summary').click()
                     initial_month = await page.locator('.report-calendar .cal-title').inner_text()
                     await page.locator('#report-calendar [rel="prev"]').click()
                     await page.wait_for_function("document.getElementById('report-calendar').getAttribute('aria-busy') === 'false'")
@@ -70,6 +71,7 @@ async def main():
                     await page.reload()
                     await page.locator('#stock-rows tr').first.wait_for()
                     await page.wait_for_function("document.getElementById('report-calendar').getAttribute('aria-busy') === 'false'")
+                    await page.locator('.report-calendar summary').click()
                     assert await page.locator('#report-date').input_value() == selected_date
                     assert await page.locator('.report-calendar .cal-title').inner_text() == selected_month
                     await page.locator('#report-date').select_option(initial_date)
@@ -130,14 +132,24 @@ async def main():
                     await page.locator('#lookup-query').fill('삼성전자')
                     await page.wait_for_function("document.getElementById('lookup-status').textContent.includes('개 결과')")
                     assert await page.locator('.lookup-item:disabled').count() > 0
-                    await page.keyboard.press('Escape')
+                    await page.locator('#close-dialog').click()
                     await page.set_viewport_size({'width':1440,'height':1000})
                     await page.locator('#manage-query').fill('')
                     await page.screenshot(path=str(preview/'stocks-desktop.png'),full_page=True)
+                    await page.locator('#open-add').click()
+                    await page.locator('#lookup-query').fill('RISE200위클리커버드콜')
+                    await page.locator('.lookup-item').filter(has_text='475720').click()
+                    assert await page.locator('#entry-type').input_value() == 'ETF'
+                    await page.locator('#save-stock').click()
+                    await page.locator('.just-saved').filter(has_text='475720').wait_for()
+                    await page.locator('#saved-note a').click()
+                    await page.wait_for_url('**/history?market=domestic#analysis')
+                    assert await page.locator('#run-market').input_value() == 'domestic'
                     # Keep a simulated collection pending to exercise the live stage timer.
                     release = asyncio.Event()
                     saved_progress = dict(server.analysis_progress)
-                    async def simulated_analysis(market, dart, progress_callback, period=None, stage_callback=None):
+                    async def simulated_analysis(market, dart, progress_callback, period=None, stage_callback=None, configs=None):
+                        assert any(row['code'] == '475720' for row in configs['domestic']['stocks'])
                         await progress_callback(1,1,'검증 종목','수집 시작')
                         import time
                         await stage_callback({'stage':'news','started_at':time.time(),'limit_seconds':30})
@@ -149,6 +161,8 @@ async def main():
                         await page.wait_for_function("document.getElementById('stage-timer').textContent.includes('제한 30초')")
                         assert '뉴스 수집' in await page.locator('#status').inner_text()
                         await page.screenshot(path=str(preview/'collection-progress.png'),full_page=True)
+                        second = await client.get('/run-analysis?market=foreign&start=2026-10-19&end=2026-10-25')
+                        assert '국내 종목 분석' in second.text
                         release.set()
                         await page.wait_for_function("document.getElementById('collection-summary').textContent.includes('부분 수집 1')")
                     server.analysis_progress.clear()

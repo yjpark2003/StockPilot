@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """FastAPI 웹 서버"""
 import os
-import yaml
+from config.stock_files import config_path, load_config, save_yaml
+from server.theme import THEME_INIT_SCRIPT, THEME_TOGGLE_SCRIPT
 import asyncio
 from datetime import date
 from fastapi import FastAPI, Query, HTTPException
@@ -26,7 +27,7 @@ class CacheStaticFiles(StaticFiles):
     async def get_response(self, path: str, scope):
         response = await super().get_response(path, scope)
         if response.status_code == 200:
-            response.headers["Cache-Control"] = "public, max-age=86400, must-revalidate"
+            response.headers["Cache-Control"] = "public, max-age=0, must-revalidate"
         return response
 
 
@@ -35,10 +36,7 @@ app.mount("/static", CacheStaticFiles(directory=STATIC_DIR), name="static")
 
 def get_config_path(filename: str) -> str:
     """설정 파일 경로 반환 (로컬 > 기본 순서)"""
-    local_path = os.path.join(CONFIG_DIR, "local", filename)
-    if os.path.exists(local_path):
-        return local_path
-    return os.path.join(CONFIG_DIR, filename)
+    return str(config_path(filename, CONFIG_DIR))
 
 
 def html_escape(value) -> str:
@@ -54,10 +52,10 @@ def html_escape(value) -> str:
 
 # 해외 주요 종목 한글명 별칭 (한글 검색 지원)
 FOREIGN_ALIASES = {
-    "애플": "AAPL", "아이폰": "AAPL",
+    "애플": "AAPL", "아이폰": "AAPL", "jp모건": "JPM", "jp모건 체이스": "JPM",
     "마이크로소프트": "MSFT", "ms": "MSFT",
     "알파벳": "GOOGL", "구글": "GOOGL", "google": "GOOGL",
-    "아마존": "AMZN", "앤드로이드": "AMZN",
+    "아마존": "AMZN", "앤드로이드": "GOOGL",
     "테슬라": "TSLA", "엔비디아": "NVDA", "인텔": "INTC", "amd": "AMD",
     "브로드컴": "AVGO", "tsmc": "TSM", "타이완반도체": "TSM",
     "메타": "META", "페이스북": "META", "넷플릭스": "NFLX",
@@ -68,6 +66,8 @@ FOREIGN_ALIASES = {
 # 진행률 추적
 analysis_progress = {
     "is_running": False,
+    "market": None,
+    "with_dart": False,
     "current": 0,
     "total": 0,
     "current_stock": "",
@@ -83,7 +83,7 @@ analysis_progress = {
 
 # 종목 추가/삭제 요청 모델
 class DomesticStockRequest(BaseModel):
-    code: str = Field(pattern=r'^\d{6}$')
+    code: str = Field(pattern=r'^[0-9A-Z]{6}$')
     name: str = Field(min_length=1, max_length=120)
     market: str = "KOSPI"
     type: Optional[str] = None
@@ -117,23 +117,10 @@ class ForeignStockRequest(BaseModel):
 
 def load_stock_config():
     """종목 설정 로드 (로컬 > 기본 순서로 적용)"""
-    stocks = {"domestic": [], "foreign": []}
-    
-    # 국내 종목
-    domestic_path = get_config_path("stocks.yaml")
-    if os.path.exists(domestic_path):
-        with open(domestic_path, "r", encoding="utf-8") as f:
-            config = yaml.safe_load(f)
-            stocks["domestic"] = config.get("stocks", [])
-    
-    # 해외 종목
-    foreign_path = get_config_path("foreign_stocks.yaml")
-    if os.path.exists(foreign_path):
-        with open(foreign_path, "r", encoding="utf-8") as f:
-            config = yaml.safe_load(f)
-            stocks["foreign"] = config.get("foreign_stocks", [])
-    
-    return stocks
+    return {
+        "domestic": load_config("domestic", CONFIG_DIR).get("stocks", []),
+        "foreign": load_config("foreign", CONFIG_DIR).get("foreign_stocks", []),
+    }
 
 
 def run_panel_options(today: date) -> dict:
@@ -205,7 +192,7 @@ async def overview_data(report_date: Optional[str] = Query(None, regex=r'^\d{4}-
 
 
 @app.get("/history", response_class=HTMLResponse)
-async def history(y: Optional[str] = None, m: Optional[str] = None):
+async def history(y: Optional[str] = None, m: Optional[str] = None, market: str = "all"):
     """메인 페이지 - 연도/주차 캘린더 형태의 주간 리포트 목록"""
     from server.report_calendar import (
         CALENDAR_CSS,
@@ -215,18 +202,10 @@ async def history(y: Optional[str] = None, m: Optional[str] = None):
         resolve_view,
         scan_reports,
     )
-    from server.theme import THEME_INIT_SCRIPT, THEME_TOGGLE_BTN, THEME_TOGGLE_SCRIPT
 
     today = date.today()
     entries = scan_reports(REPORTS_DIR)
     view_year, view_month = resolve_view(entries, y, m, today)
-
-    # 종목 설정 로드
-    stock_config = load_stock_config()
-    
-    # 종목 태그 생성
-    domestic_tags = " ".join([f'<span class="tag">{html_escape(s.get("name", ""))}</span>' for s in stock_config["domestic"]])
-    foreign_tags = " ".join([f'<span class="tag">{html_escape(s.get("name", ""))}</span>' for s in stock_config["foreign"]])
 
     calendar_html = render_calendar(entries, view_year, view_month, today)
     year_options = render_year_options(entries, view_year, today)
@@ -248,63 +227,38 @@ async def history(y: Optional[str] = None, m: Optional[str] = None):
     <title>주간 주식 분석 리포트</title>
     <link rel="stylesheet" href="/static/theme.css?v=20261101">
     {THEME_INIT_SCRIPT}
-    <style>
-        .container {{ max-width: 960px; }}
-        .stock-section {{ margin-bottom: 15px; }}
-        .stock-section:last-of-type {{ margin-bottom: 0; }}
-        .stock-section h3 {{ font-size: 14px; margin-bottom: 10px; color: var(--primary); }}
-        .stock-tags {{ display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }}
-        .tag {{ background: var(--surface-subtle); padding: 4px 10px; border-radius: 15px; font-size: 12px; border: 1px solid var(--border); color: var(--text); }}
-        .cal-head {{ display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 24px 0 12px; }}
-        .cal-head h2 {{ font-size: 18px; color: var(--text); margin: 0; }}
-        .cal-head .cal-meta {{ font-size: 13px; color: var(--text-secondary); }}
-        .no-reports {{ text-align: center; padding: 60px; color: var(--text-faint); }}
-
-        /* 분석 구간 지정 패널 */
-        .run-panel {{ margin: 0 0 22px; padding: 16px 18px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }}
-        .run-panel h2 {{ font-size: 16px; margin: 0 0 4px; color: var(--text); }}
-        .run-panel .hint {{ font-size: 12.5px; color: var(--text-secondary); margin: 0 0 12px; }}
-        .run-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 10px; align-items: end; }}
-        .run-field {{ display: flex; flex-direction: column; gap: 4px; }}
-        .run-field label {{ font-size: 12px; color: var(--text-secondary); font-weight: 600; }}
-        .run-field select, .run-field input {{ font: inherit; font-size: 14px; padding: 7px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-subtle); color: var(--text); min-width: 0; }}
-        .run-field select:focus, .run-field input:focus {{ outline: 2px solid var(--primary); outline-offset: 1px; }}
-        .run-actions {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }}
-        .run-actions .btn {{ padding: 8px 14px; font-size: 14px; }}
-        .run-preview {{ flex: 1 1 240px; min-width: 0; font-size: 13px; color: var(--text-secondary); }}
-        .run-preview strong {{ color: var(--text); }}
-        .run-preview.is-custom {{ color: var(--text); }}
-        .run-preview .pv-badge {{ display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 7px; margin-right: 6px; border-radius: 999px; background: rgba(158, 158, 158, .18); color: #5f6368; vertical-align: middle; }}
-        .run-preview.is-custom .pv-badge {{ background: rgba(25, 118, 210, .14); color: #1565c0; }}
-        [data-theme="dark"] .run-preview .pv-badge {{ background: rgba(174, 174, 174, .18); color: #bdbdbd; }}
-        [data-theme="dark"] .run-preview.is-custom .pv-badge {{ background: rgba(66, 165, 245, .18); color: #90caf9; }}
-        .run-panel details {{ margin-top: 12px; }}
-        .run-panel summary {{ font-size: 13px; color: var(--text-secondary); cursor: pointer; }}
-        {CALENDAR_CSS}
-    </style>
+    <link rel="stylesheet" href="/static/overview.css"><link rel="stylesheet" href="/static/history.css">
+    <style>{CALENDAR_CSS}</style>
 </head>
 <body>
     {navigation('history')}
 
-    <div class="container">
-        <header class="brand">
-            <h1>주간 주식 분석 리포트</h1>
+    <main class="container overview">
+        <header class="overview-heading">
+            <h1>리포트 기록</h1><a class="btn btn-primary" href="#analysis">분석 설정 열기</a>
         </header>
 
-        <div class="info-bar">
-            <div class="stock-section">
-                <h3>🇰🇷 국내 ({len(stock_config['domestic'])}종목)</h3>
-                <div class="stock-tags">{domestic_tags}</div>
-            </div>
-            
-            <div class="stock-section">
-                <h3>🌍 해외 ({len(stock_config['foreign'])}종목)</h3>
-                <div class="stock-tags">{foreign_tags}</div>
+        <div class="cal-head">
+            <h2>주간 리포트 캘린더</h2>
+            <div class="cal-meta">
+                <select class="year-picker" onchange="location.href='/history?y='+this.value+'&m={view_month}'" aria-label="연도 선택">
+                    {year_options}
+                </select>
+                <span>총 {total_reports}건</span>
             </div>
         </div>
 
+        <div class="cal-wrap">
+            {calendar_html}
+            <p class="cal-legend">
+                <span class="swatch"></span>해당 주차 분석 리포트 있음 (좌측은 ISO 주차, 오른쪽 배지는 해당 주차 번호)
+            </p>
+        </div>
+
+        {empty_hint}
+        {week_list_html}
         <div class="run-panel" id="analysis">
-            <h2>🎯 분석 구간 지정</h2>
+            <h2>분석 설정</h2>
             <p class="hint">
                 주가는 지정한 구간으로 정확히 조회합니다. 뉴스는 발행일이 구간 안인 기사만 담고,
                 재무·공매도는 구간과 무관한 <strong>수집 시점 현재값</strong>입니다.
@@ -326,8 +280,8 @@ async def history(y: Optional[str] = None, m: Optional[str] = None):
                     <label for="run-market">시장</label>
                     <select id="run-market">
                         <option value="all">전체</option>
-                        <option value="domestic">국내만</option>
-                        <option value="foreign">해외만</option>
+                        <option value="domestic"{" selected" if market == "domestic" else ""}>국내만</option>
+                        <option value="foreign"{" selected" if market == "foreign" else ""}>해외만</option>
                     </select>
                 </div>
             </div>
@@ -346,32 +300,14 @@ async def history(y: Optional[str] = None, m: Optional[str] = None):
             </details>
             <label class="data-note" style="display:block;margin-top:12px;"><input type="checkbox" id="run-dart"> DART 공시 포함 (API 키 설정 필요)</label>
             <div class="run-actions">
-                <button type="button" class="btn btn-green" id="run-go">이 구간 분석 실행</button>
+                <button type="button" class="btn btn-primary" id="run-go">이 구간 분석 실행</button>
                 <a href="/run-analysis?market=all" class="btn btn-secondary" id="run-default">기본 구간으로 실행</a>
                 <span class="run-preview" id="run-preview" aria-live="polite">구간을 선택하세요.</span>
             </div>
         </div>
 
-        <div class="cal-head">
-            <h2>📅 주간 리포트 캘린더</h2>
-            <div class="cal-meta">
-                <select class="year-picker" onchange="location.href='/history?y='+this.value+'&m={view_month}'" aria-label="연도 선택">
-                    {year_options}
-                </select>
-                <span>총 {total_reports}건</span>
-            </div>
-        </div>
 
-        <div class="cal-wrap">
-            {calendar_html}
-            <p class="cal-legend">
-                <span class="swatch"></span>해당 주차 분석 리포트 있음 (좌측은 ISO 주차, 오른쪽 배지는 해당 주차 번호)
-            </p>
-        </div>
-
-        {empty_hint}
-        {week_list_html}
-    </div>
+    </main>
     {THEME_TOGGLE_SCRIPT}
     <script>
     (function () {{
@@ -572,44 +508,40 @@ async def run_analysis_endpoint(
     week: Optional[str] = None,
 ):
     """수동 분석 실행 (진행률 표시 페이지)"""
-    from scripts.run_analysis import run_analysis, load_config
+    from scripts.run_analysis import run_analysis
 
     period = resolve_request_period(
         start=start, end=end, iso_year=iso_year, iso_week=iso_week,
         year=year, month=month, week=week, market=market,
     )
 
-    # 이미 실행 중이면 새로 시작하지 않고 진행 상황 페이지 재사용.
-    # 이때 period=None 을 넘기면 페이지가 '기본 구간'을 계산해 사용자가
-    # 지정한 구간과 다른 날짜를 보여준다(예: 39주차 링크 -> 09/17~09/23).
-    # 요청한 구간을 그대로 넘겨 링크와 화면이 일치하게 한다.
-    if analysis_progress["is_running"]:
-        return HTMLResponse(_progress_page(market, False, period))
+    from analyzers.period import WeeklyPeriod, resolve_period
+    from analyzers.market_calendar import MARKET_KR, MARKET_US
 
+    if analysis_progress["is_running"]:
+        return HTMLResponse(_progress_page(analysis_progress["market"], analysis_progress["with_dart"],
+                                           WeeklyPeriod.from_dict(analysis_progress["period"])))
+
+    period = period or resolve_period(market=MARKET_KR if market == "domestic" else MARKET_US)
+    analysis_progress.update(market=market, with_dart=with_dart, total=0)
     # 진행률 초기화
     analysis_progress["is_running"] = True
     analysis_progress["status"] = "running"
     analysis_progress["current"] = 0
     analysis_progress["current_stock"] = ""
     analysis_progress["message"] = "분석 준비 중..."
-    analysis_progress["period"] = period.to_dict() if period else None
+    analysis_progress["period"] = period.to_dict()
     analysis_progress['report_url'] = None
     analysis_progress.update(stage=None, stage_started_at=None, stage_limit_seconds=None, collection_summary=None)
 
-    # 종목 수 계산
-    total_stocks = 0
-    if market in ("all", "domestic"):
-        config = load_config("domestic")
-        total_stocks += len(config.get("stocks", []))
-    if market in ("all", "foreign"):
-        config = load_config("foreign")
-        total_stocks += len(config.get("foreign_stocks", []))
-
-    analysis_progress["total"] = total_stocks
-
-    # 백그라운드 분석 함수
     async def run_background():
         try:
+            configs = {"domestic": load_config("domestic", CONFIG_DIR)}
+            total = len(configs["domestic"].get("stocks", [])) if market != "foreign" else 0
+            if market != "domestic":
+                configs["foreign"] = load_config("foreign", CONFIG_DIR)
+                total += len(configs["foreign"].get("foreign_stocks", []))
+            analysis_progress["total"] = total
             async def progress_callback(current, total, stock_name, status):
                 analysis_progress["current"] = current
                 analysis_progress["total"] = total
@@ -630,7 +562,7 @@ async def run_analysis_endpoint(
                     analysis_progress['collection_summary'] = event['summary']
 
             # 분석 실행 (진행률 콜백 + 구간 전달)
-            output_dir = await run_analysis(market, with_dart, progress_callback, period=period, stage_callback=stage_callback)
+            output_dir = await run_analysis(market, with_dart, progress_callback, period=period, stage_callback=stage_callback, configs=configs)
             analysis_progress['report_url'] = f'/reports/{os.path.basename(output_dir)}/index.html'
             analysis_progress["status"] = "completed"
             analysis_progress["message"] = "분석 완료!"
@@ -659,30 +591,17 @@ def _split_trading_html(period) -> str:
     return html_escape(period.trading_label)
 
 
-def _progress_page(market: str, with_dart: bool, period=None) -> str:
+def _progress_page(market: str, with_dart: bool, period) -> str:
     """분석 진행률 표시 페이지 생성"""
     market_label = {"all": "전체", "domestic": "국내", "foreign": "해외"}[market]
     dart_text = " (DART 포함)" if with_dart else ""
-    if period is not None:
-        period_html = (
-            '<div class="run-period">'
-            f'<span class="run-period-badge">지정 구간</span>'
-            f'<strong>{html_escape(period.year_week_label)}</strong> · '
-            f'{html_escape(period.range_label)} · ' + _split_trading_html(period)
-            + "</div>"
-        )
-    else:
-        from analyzers.period import resolve_period as _rp
-        from analyzers.market_calendar import MARKET_KR, MARKET_US
-        _default = _rp(market=MARKET_KR if market == "domestic" else MARKET_US)
-        period_html = (
-            '<div class="run-period">'
-            '<span class="run-period-badge run-period-default">기본 구간</span>'
-            f'<strong>{html_escape(_default.year_week_label)}</strong> · '
-            f'{html_escape(_default.range_label)} · '
-            + _split_trading_html(_default)
-            + "</div>"
-        )
+    badge = "지정 구간" if period.is_custom else "기본 구간"
+    period_html = (
+        '<div class="run-period">'
+        f'<span class="run-period-badge">{badge}</span>'
+        f'<strong>{html_escape(period.year_week_label)}</strong> · '
+        f'{html_escape(period.range_label)} · ' + _split_trading_html(period) + "</div>"
+    )
     progress_page = """<!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -690,37 +609,15 @@ def _progress_page(market: str, with_dart: bool, period=None) -> str:
     <title>분석 진행 중...</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="stylesheet" href="/static/theme.css?v=20261101">
-    <script>
-    (function () {
-        var stored = null;
-        try { stored = localStorage.getItem('stockpilot-theme'); } catch (e) {}
-        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-        document.documentElement.setAttribute('data-theme', stored === 'dark' || stored === 'light' ? stored : (prefersDark ? 'dark' : 'light'));
-    })();
-    </script>
-    <style>
-        body { text-align: center; }
-        .container { max-width: 600px; width:calc(100% - 32px); margin: 32px auto; background: var(--surface); padding: 24px; border-radius: 12px; box-shadow: var(--shadow); }
-        h1 { color: var(--primary); margin-bottom: 20px; }
-        .stock-name { font-size: 24px; color: var(--primary); font-weight: 600; margin: 10px 0; }
-        .run-period { margin: 0 auto 18px; padding: 10px 14px; max-width: 460px; font-size: 14px; color: var(--text-secondary); background: var(--surface-subtle); border: 1px solid var(--border); border-radius: 8px; }
-        .run-period strong { color: var(--text); }
-        .run-period-badge { display: inline-block; font-size: 11px; font-weight: 700; padding: 3px 8px; margin-right: 8px; border-radius: 999px; background: rgba(25, 118, 210, .14); color: #1565c0; vertical-align: middle; }
-        .run-period-default { background: rgba(158, 158, 158, .18); color: #5f6368; }
-        [data-theme="dark"] .run-period-badge { background: rgba(66, 165, 245, .18); color: #90caf9; }
-        [data-theme="dark"] .run-period-default { background: rgba(174, 174, 174, .18); color: #bdbdbd; }
-        .progress-bar { width: 100%; height: 30px; background: #e0e0e0; border-radius: 15px; overflow: hidden; margin: 20px 0; }
-        .progress-fill { height: 100%; background: linear-gradient(90deg, #1a237e, #0d47a1); transition: width 0.5s cubic-bezier(0.16, 1, 0.3, 1); display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 600; min-width: 0; }
-        .status { margin: 20px 0; color: var(--text-secondary); display: flex; align-items: center; justify-content: center; gap: 8px; }
-        .status-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--primary); animation: sp-pulse 1.6s ease-in-out infinite; }
-        .complete { display: none; }
-    </style>
+    THEME_INIT
+    <link rel="stylesheet" href="/static/progress.css">
 </head>
 <body>
     PROGRESS_NAV
-    <div class="container">
+    <main class="container progress-panel">
         <h1>MARKET_LABEL 종목 분석DART_TEXT</h1>
         PERIOD_HTML
+        <p id="run-count"></p><a id="run-retry" href="/history#analysis" hidden>분석 설정 열기</a>
         <div class="stock-name" id="stock-name">준비 중...</div>
         <div class="progress-bar">
             <div class="progress-fill" id="progress-fill" style="width: 0%">0%</div>
@@ -734,10 +631,10 @@ def _progress_page(market: str, with_dart: bool, period=None) -> str:
         <div class="complete" id="complete">
             <p style="font-size: 18px; color: var(--success);">분석 완료!</p>
             <p id="collection-summary" style="margin:12px 0;"></p>
-            <a href="/" class="btn btn-primary" id="result-report">생성된 리포트 보기</a>
-            <a href="/" class="btn btn-secondary">동향으로 돌아가기</a>
+            <a href="/" class="btn btn-primary" id="result-report">주간 리포트 보기</a>
+            <a id="result-overview" href="/" class="btn btn-secondary">해당 구간 동향 보기</a>
         </div>
-    </div>
+    </main>
     
     <script>
         let completed = false;
@@ -746,6 +643,8 @@ def _progress_page(market: str, with_dart: bool, period=None) -> str:
         function updateProgress(data) {
             if (completed) return;
             window.collectionStage = data;
+            document.getElementById('run-count').textContent = data.current + ' / ' + data.total + '종목';
+            document.getElementById('run-retry').hidden = data.status !== 'error';
             renderStageTime();
             
             const percent = data.total > 0 ? Math.round((data.current / data.total) * 100) : 0;
@@ -765,14 +664,15 @@ def _progress_page(market: str, with_dart: bool, period=None) -> str:
                 if (dot) dot.style.display = 'none';
                 if (data.status === 'completed') {
                     const summary = data.collection_summary;
-                    if (summary) document.getElementById('collection-summary').textContent = '정상 ' + summary.complete + ' · 부분 수집 ' + summary.partial + ' · 실패 ' + summary.failed + '종목';
+                    if (summary) document.getElementById('collection-summary').textContent = '정상 ' + summary.complete + ' · 부분 수집 ' + summary.partial + ' · 실패 ' + summary.failed + '종목 · 수집 시간 초과 ' + (summary.timeouts || 0) + '건';
                     document.getElementById('result-report').href = data.report_url || '/';
+                    if (data.report_url) document.getElementById('result-overview').href = '/?report_date=' + encodeURIComponent(data.report_url.split('/')[2]);
                     document.getElementById('complete').style.display = 'block';
                     document.getElementById('stock-name').textContent = '분석 완료!';
                     document.getElementById('progress-fill').style.width = '100%';
                     document.getElementById('progress-fill').textContent = '100%';
                 } else {
-                    document.getElementById('status').textContent = '오류: ' + data.message;
+                    document.getElementById('status').textContent = data.message;
                     document.getElementById('status').style.color = 'var(--danger)';
                 }
             }
@@ -842,22 +742,12 @@ def _progress_page(market: str, with_dart: bool, period=None) -> str:
             }
         }, 3000);
     </script>
-    <script>
-    (function () {
-        var btn = document.getElementById('theme-toggle');
-        if (btn) {
-            btn.addEventListener('click', function () {
-                var next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-                document.documentElement.setAttribute('data-theme', next);
-                try { localStorage.setItem('stockpilot-theme', next); } catch (e) {}
-            });
-        }
-    })();
-    </script>
+    THEME_SWITCH
 </body>
 </html>"""
 
     return (progress_page
+            .replace('THEME_INIT', THEME_INIT_SCRIPT).replace('THEME_SWITCH', THEME_TOGGLE_SCRIPT)
             .replace('PROGRESS_NAV', navigation('history'))
             .replace("MARKET_LABEL", market_label)
             .replace("DART_TEXT", dart_text)
@@ -942,11 +832,7 @@ async def get_domestic_stocks():
 async def add_domestic_stock(stock: DomesticStockRequest):
     """국내 종목 추가"""
     domestic_path = get_config_path("stocks.yaml")
-    if os.path.exists(domestic_path):
-        with open(domestic_path, "r", encoding="utf-8") as f:
-            config = yaml.safe_load(f) or {}
-    else:
-        config = {}
+    config = load_config("domestic", CONFIG_DIR)
     
     stocks = config.get("stocks", [])
     for s in stocks:
@@ -959,8 +845,7 @@ async def add_domestic_stock(stock: DomesticStockRequest):
     stocks.append(new_stock)
     config["stocks"] = stocks
     
-    with open(domestic_path, "w", encoding="utf-8") as f:
-        yaml.dump(config, f, allow_unicode=True, default_flow_style=False)
+    save_yaml(domestic_path, config)
     
     return {"status": "success", "message": f"{stock.name} 종목이 추가되었습니다.", "stocks": stocks}
 
@@ -972,8 +857,7 @@ async def delete_domestic_stock(code: str):
     if not os.path.exists(domestic_path):
         raise HTTPException(status_code=404, detail="설정 파일을 찾을 수 없습니다.")
     
-    with open(domestic_path, "r", encoding="utf-8") as f:
-        config = yaml.safe_load(f) or {}
+    config = load_config("domestic", CONFIG_DIR)
     
     stocks = config.get("stocks", [])
     new_stocks = [s for s in stocks if s.get("code") != code]
@@ -982,8 +866,7 @@ async def delete_domestic_stock(code: str):
         raise HTTPException(status_code=404, detail="해당 종목을 찾을 수 없습니다.")
     
     config["stocks"] = new_stocks
-    with open(domestic_path, "w", encoding="utf-8") as f:
-        yaml.dump(config, f, allow_unicode=True, default_flow_style=False)
+    save_yaml(domestic_path, config)
     
     return {"status": "success", "message": "종목이 삭제되었습니다.", "stocks": new_stocks}
 
@@ -1001,16 +884,14 @@ def update_stock_config(market, identifier, stock):
     path = get_config_path(filename)
     if not os.path.isfile(path):
         raise HTTPException(status_code=404, detail='설정 파일을 찾을 수 없습니다.')
-    with open(path, encoding='utf-8') as source:
-        config = yaml.safe_load(source) or {}
+    config = load_config(market, CONFIG_DIR)
     for current in config.get(key, []):
         if current.get(identifier_key) == identifier:
             # Preserve unrelated fields from a user's configuration.
             current.update(stock.model_dump(exclude_none=True))
             if stock.type is None:
                 current.pop('type', None)
-            with open(path, 'w', encoding='utf-8') as target:
-                yaml.safe_dump(config, target, allow_unicode=True, sort_keys=False)
+            save_yaml(path, config)
             return {'status': 'success', 'message': '종목 정보가 수정되었습니다.'}
     raise HTTPException(status_code=404, detail='해당 종목을 찾을 수 없습니다.')
 
@@ -1026,11 +907,7 @@ async def get_foreign_stocks():
 async def add_foreign_stock(stock: ForeignStockRequest):
     """해외 종목 추가"""
     foreign_path = get_config_path("foreign_stocks.yaml")
-    if os.path.exists(foreign_path):
-        with open(foreign_path, "r", encoding="utf-8") as f:
-            config = yaml.safe_load(f) or {}
-    else:
-        config = {}
+    config = load_config("foreign", CONFIG_DIR)
     
     stocks = config.get("foreign_stocks", [])
     for s in stocks:
@@ -1043,8 +920,7 @@ async def add_foreign_stock(stock: ForeignStockRequest):
     stocks.append(new_stock)
     config["foreign_stocks"] = stocks
     
-    with open(foreign_path, "w", encoding="utf-8") as f:
-        yaml.dump(config, f, allow_unicode=True, default_flow_style=False)
+    save_yaml(foreign_path, config)
     
     return {"status": "success", "message": f"{stock.name} 종목이 추가되었습니다.", "stocks": stocks}
 
@@ -1056,8 +932,7 @@ async def delete_foreign_stock(ticker: str):
     if not os.path.exists(foreign_path):
         raise HTTPException(status_code=404, detail="설정 파일을 찾을 수 없습니다.")
     
-    with open(foreign_path, "r", encoding="utf-8") as f:
-        config = yaml.safe_load(f) or {}
+    config = load_config("foreign", CONFIG_DIR)
     
     stocks = config.get("foreign_stocks", [])
     new_stocks = [s for s in stocks if s.get("ticker") != ticker]
@@ -1066,8 +941,7 @@ async def delete_foreign_stock(ticker: str):
         raise HTTPException(status_code=404, detail="해당 종목을 찾을 수 없습니다.")
     
     config["foreign_stocks"] = new_stocks
-    with open(foreign_path, "w", encoding="utf-8") as f:
-        yaml.dump(config, f, allow_unicode=True, default_flow_style=False)
+    save_yaml(foreign_path, config)
     
     return {"status": "success", "message": "종목이 삭제되었습니다.", "stocks": new_stocks}
 
@@ -1079,124 +953,66 @@ async def update_foreign_stock(ticker: str, stock: ForeignStockRequest):
     return update_stock_config('foreign', ticker, stock)
 
 
+def foreign_candidates(query):
+    import yfinance as yf
+
+    exchanges = {"NMS": "NASDAQ", "NGM": "NASDAQ", "NCM": "NASDAQ", "NYQ": "NYSE", "PCX": "NYSEARCA"}
+    results = []
+    search = yf.Search(query, max_results=10, news_count=0, lists_count=0, timeout=4)
+    if "quotes" not in search.response:
+        raise ValueError("해외 검색 응답을 읽을 수 없습니다.")
+    for quote in search.quotes:
+        if quote.get("quoteType") not in {"EQUITY", "ETF"} or not quote.get("symbol"):
+            continue
+        exchange = quote.get("exchange", "")
+        results.append({"type": "foreign", "ticker": quote["symbol"],
+                        "name": quote.get("longname") or quote.get("shortname") or quote["symbol"],
+                        "market": exchanges.get(exchange, exchange),
+                        "currency": quote.get("currency") or ("USD" if exchange in exchanges else ""),
+                        "stock_type": "ETF" if quote["quoteType"] == "ETF" else ""})
+    return results
+
+
 @app.get("/api/stocks/search")
 async def search_stocks(q: str = Query(..., min_length=1), market: str = Query("all")):
-    """종목 검색 (한글명/종목코드 부분 일치 + yfinance 해외 검색)"""
-    from collectors import search_korean_stocks, find_by_code
+    from collectors import search_korean_stocks
 
-    results = []
-    q_upper = q.upper()
-    stock_config = load_stock_config()
-
-    # 1) 등록된 종목 (한글명/종목코드 부분 일치)
-    if market in ("all", "domestic"):
-        for s in stock_config["domestic"]:
-            name = s.get("name", "")
-            code = str(s.get("code", ""))
-            if q in name or q_upper in code.upper():
-                results.append({
-                    "type": "domestic",
-                    "code": code,
-                    "name": name,
-                    "market": s.get("market", "KOSPI"),
-                    "currency": "KRW",
-                    "stock_type": s.get('type', ''),
-                })
-
-    if market in ("all", "foreign"):
-        for s in stock_config["foreign"]:
-            name = s.get("name", "")
-            ticker = s.get("ticker", "")
-            if q.lower() in name.lower() or q_upper in ticker.upper():
-                results.append({
-                    "type": "foreign",
-                    "ticker": ticker,
-                    "name": name,
-                    "market": s.get("market", "NASDAQ"),
-                    "currency": s.get("currency", "USD"),
-                    "stock_type": s.get('type', ''),
-                })
-
-    # 2) 한글명 매핑 테이블 (부분 일치) - 등록 종목이 없을 때
-    if not results and market in ("all", "domestic"):
-        for item in search_korean_stocks(q, limit=10):
-            results.append({
-                "type": "domestic",
-                "code": item["code"],
-                "name": item["name"],
-                "market": item["market"],
-                "currency": "KRW",
-            })
-
-    if results:
-        return {"results": results[:10]}
-
-    # 3) 6자리 종목코드 직접 입력 (매핑에 없는 코드)
-    code_match = None
-    if market in ("all", "domestic") and q.isdigit() and len(q) == 6:
-        code_match = q
-        found = find_by_code(q)
-        if found:
-            return {"results": [{
-                "type": "domestic",
-                "code": found["code"],
-                "name": found["name"],
-                "market": found["market"],
-                "currency": "KRW",
-            }]}
-
-    # 4) yfinance 폴백 (해외 티커 / 국내 코드 검증)
-    try:
-        import yfinance as yf
-
-        if code_match:
-            for suffix in (".KS", ".KQ"):
-                try:
-                    info = yf.Ticker(code_match + suffix).info
-                    if info and info.get("shortName"):
-                        return {"results": [{
-                            "type": "domestic",
-                            "code": code_match,
-                            "name": info["shortName"],
-                            "market": "KOSDAQ" if suffix == ".KQ" else "KOSPI",
-                            "currency": "KRW",
-                        }]}
-                except Exception:
-                    continue
-            return {"results": []}
-
-        if market in ("all", "foreign"):
-            ticker = q_upper
-            for alias, alias_ticker in FOREIGN_ALIASES.items():
-                if q.lower() == alias:
-                    ticker = alias_ticker
-                    break
+    query = q.strip()
+    if not query:
+        return {"results": [], "lookup_failed": False}
+    ticker = FOREIGN_ALIASES.get(query.lower(), query.split(":")[0].upper())
+    candidates = []
+    config = load_stock_config()
+    failed = False
+    for region, key in (("domestic", "code"), ("foreign", "ticker")):
+        if market not in ("all", region):
+            continue
+        for row in config[region]:
+            if query.casefold() in row["name"].casefold() or query.upper() in row[key]:
+                candidates.append({**row, "type": region, "stock_type": row.get("type", "")})
+        if region == "domestic":
+            for row in search_korean_stocks(query):
+                candidates.append({**row, "type": region, "currency": "KRW",
+                                   "market": "KOSPI" if row["market"] == "ETF" else row["market"],
+                                   "stock_type": "ETF" if row["market"] == "ETF" else ""})
+        else:
             try:
-                info = yf.Ticker(ticker).info
-                if info and info.get("shortName"):
-                    exchange = info.get("exchange", "")
-                    if "NMS" in exchange or "NSD" in exchange:
-                        market_type = "NASDAQ"
-                    elif "NYQ" in exchange:
-                        market_type = "NYSE"
-                    else:
-                        market_type = exchange
-                    return {"results": [{
-                        "type": "foreign",
-                        "ticker": ticker,
-                        "name": info["shortName"],
-                        "market": market_type,
-                        "currency": "USD",
-                        "stock_type": 'ETF' if info.get('quoteType') == 'ETF' else '',
-                    }]}
+                candidates.extend(await asyncio.wait_for(asyncio.to_thread(foreign_candidates, ticker), 6))
             except Exception:
-                pass
+                failed = True
 
-        return {"results": []}
-    except ImportError:
-        return {"results": []}
-    except Exception:
-        return {"results": []}
+    unique = {}
+    for item in candidates:
+        identifier = item.get("code") or item["ticker"]
+        unique.setdefault((item["type"], identifier), item)
+    registered = {(region, row.get("code") or row.get("ticker"))
+                  for region, rows in config.items() for row in rows}
+
+    def rank(entry):
+        (_, identifier), item = entry
+        return (identifier not in (query.upper(), ticker), item["name"].casefold() != query.casefold(),
+                not item["name"].casefold().startswith(query.casefold()), entry[0] in registered)
+    return {"results": [item for _, item in sorted(unique.items(), key=rank)[:10]], "lookup_failed": failed}
 
 
 def start_server(host: str = "0.0.0.0", port: int = 8001):

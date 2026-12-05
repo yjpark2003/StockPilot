@@ -19,3 +19,5 @@ dialog input, dialog select { width:100%; padding:10px; background:var(--surface
 #entry-status { color:var(--danger); font-size:13px; line-height:1.6; margin-top:12px; }
 .manage-toast { position:fixed; bottom:24px; right:24px; max-width:calc(100% - 48px); padding:14px 20px; border-radius:8px; border:1px solid var(--border); background:var(--surface); color:var(--text); box-shadow:var(--shadow-lg); z-index:2000; }
 @media(max-width:700px) { .manage-grid { grid-template-columns:1fr; } dialog { padding:20px; } }
+
+.just-saved { border-color:var(--primary); }

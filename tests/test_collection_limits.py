@@ -35,7 +35,7 @@ class CollectionLimitTests(unittest.IsolatedAsyncioTestCase):
         saved = dict(server.analysis_progress)
         entered = asyncio.Event()
         runner = StageRunner(worker_command=[sys.executable,'-c','import time; time.sleep(60)'])
-        async def analysis(market, with_dart, progress_callback, period=None, stage_callback=None):
+        async def analysis(market, with_dart, progress_callback, period=None, stage_callback=None, configs=None):
             await progress_callback(1,1,'테스트','테스트 시작')
             async def event(data):
                 await stage_callback(data)
@@ -44,7 +44,7 @@ class CollectionLimitTests(unittest.IsolatedAsyncioTestCase):
             await stage_callback({'stage':'report','summary':{'complete':0,'partial':1,'failed':0}})
             return '/tmp/test-report/2026-11-08'
         try:
-            with patch('scripts.run_analysis.run_analysis',side_effect=analysis), patch('scripts.run_analysis.load_config',return_value={'stocks':[{}]}):
+            with patch('scripts.run_analysis.run_analysis',side_effect=analysis), patch('server.app.load_config',return_value={'stocks':[{}]}):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app),base_url='http://test') as client:
                     response = await client.get('/run-analysis?market=domestic')
                     self.assertIn('stage-timer',response.text)

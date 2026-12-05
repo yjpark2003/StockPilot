@@ -12,27 +12,35 @@ CONFIG_PATH = os.path.join(
 
 _stocks: Optional[dict] = None
 _by_code: Optional[dict] = None
+_catalog_version = None
 
 
 def _load() -> dict:
     """한글명 매핑 테이블 로드 (프로세스 내 1회 캐시)"""
-    global _stocks
-    if _stocks is None:
+    global _stocks, _by_code, _catalog_version
+    try:
+        version = os.stat(CONFIG_PATH).st_mtime_ns
+    except FileNotFoundError:
+        version = None
+    if _stocks is None or version != _catalog_version:
         data = {}
         if os.path.exists(CONFIG_PATH):
             with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                config = yaml.safe_load(f) or {}
+                config = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
             data = config.get("stocks", {}) or {}
         _stocks = data
+        _by_code = None
+        _catalog_version = version
     return _stocks
 
 
 def _code_index() -> dict:
     """종목코드 -> 한글명/시장 인덱스 (프로세스 내 1회 캐시)"""
     global _by_code
+    catalog = _load()
     if _by_code is None:
         index = {}
-        for name, info in _load().items():
+        for name, info in catalog.items():
             code = str(info.get("code", ""))
             if code and code not in index:
                 index[code] = {
@@ -69,13 +77,13 @@ def search_stocks(query: str, limit: int = 10) -> list:
         }
         name_normalized = normalize(name)
 
-        if name_normalized == normalized or code == normalized:
+        if name_normalized == normalized or code.lower() == normalized:
             exact.append(item)
         elif name_normalized.startswith(normalized):
             prefix.append(item)
         elif normalized in name_normalized:
             contains.append(item)
-        elif normalized in code:
+        elif normalized in code.lower():
             by_code.append(item)
 
     results = exact + prefix + contains + by_code
