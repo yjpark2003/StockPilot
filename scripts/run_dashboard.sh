@@ -6,7 +6,7 @@
 #
 # 옵션:
 #   -p, --port PORT     사용할 포트 (기본: 8001)
-#   -H, --host HOST     바인드 주소 (기본: 0.0.0.0)
+#   -H, --host HOST     바인드 주소, 쉼표 구분 (기본: 127.0.0.1,tailscale)
 #   -f, --foreground    포그라운드 실행 (브라우저 자동 실행 안 함, Ctrl+C로 종료)
 #   -n, --no-browser    브라우저 자동 실행 비활성화
 #   -h, --help          도움말 출력
@@ -19,7 +19,7 @@ LOG_DIR="$PROJECT_DIR/logs"
 LOG_FILE="$LOG_DIR/dashboard.log"
 PID_FILE="$LOG_DIR/dashboard.pid"
 
-HOST="0.0.0.0"
+HOST="127.0.0.1,tailscale"
 PORT="8001"
 FOREGROUND=0
 OPEN_BROWSER=1
@@ -159,11 +159,23 @@ wait_ready() {
 print_endpoints() {
     echo "대시보드:  http://localhost:${PORT}/dashboard"
     echo "리포트:   http://localhost:${PORT}/"
+    case ",${HOST}," in
+        *,tailscale,*)
+            local ts_ip
+            ts_ip="$(tailscale ip -4 2>/dev/null | head -1)"
+            [ -n "$ts_ip" ] && echo "Tailscale: http://${ts_ip}:${PORT}/dashboard"
+            ;;
+    esac
+    case ",${HOST}," in
+        *,0.0.0.0,*|*,::,*) ;;
+        *) return 0 ;;
+    esac
     local wsl_ip
     wsl_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
     if [ -n "$wsl_ip" ]; then
         echo "WSL2 IP:   http://${wsl_ip}:${PORT}/dashboard"
     fi
+    echo "경고: ${HOST} 에 바인드되어 인증 없이 네트워크에 노출됩니다." >&2
 }
 
 do_start() {

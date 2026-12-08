@@ -122,9 +122,14 @@ python3 main.py analyze --start 2026-09-01 --end 2026-09-05
 
 ### 2. 웹 서버 시작
 ```bash
-python3 main.py server --host 0.0.0.0 --port 8001
+python3 main.py server --port 8001
 ```
-브라우저에서 http://localhost:8001 접속 (`--host 0.0.0.0` 이면 같은 네트워크의 다른 PC에서도 접속 가능)
+브라우저에서 http://localhost:8001 접속. 기본 바인드 주소는 `127.0.0.1,tailscale` 로,
+로컬과 Tailscale IP(본인 tailnet 기기)에서만 접속됩니다 (예: `http://<Tailscale IP>:8001/dashboard`).
+Tailscale 이 꺼져 있으면 로컬에만 바인드합니다.
+
+> ⚠️ 서버에는 인증이 없고 종목 등록·삭제, 수집 실행 같은 변경 API가 있습니다.
+> 다른 PC에서 접속해야 할 때만 `--host 0.0.0.0` 을 명시하고, 신뢰할 수 있는 네트워크에서만 사용하세요.
 
 종목 관리 대시보드는 별도 스크립트로 편리하게 실행할 수 있습니다.
 ```bash
@@ -133,7 +138,7 @@ python3 main.py server --host 0.0.0.0 --port 8001
 ./scripts/run_dashboard.sh stop       # 중지
 ./scripts/run_dashboard.sh restart    # 재시작
 ./scripts/run_dashboard.sh --port 9000   # 포트 변경 (기본 8001)
-./scripts/run_dashboard.sh --host 0.0.0.0  # 바인드 주소 변경 (기본 0.0.0.0)
+./scripts/run_dashboard.sh --host 0.0.0.0  # LAN 전체 공개 (기본 127.0.0.1,tailscale, 인증 없음 주의)
 ./scripts/run_dashboard.sh -f         # 포그라운드 실행
 ```
 대시보드 주소: http://localhost:8001/dashboard (로그: `logs/dashboard.log`)

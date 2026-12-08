@@ -58,7 +58,9 @@ def main():
 
     # server 서브커맨드
     server_parser = subparsers.add_parser("server", help="웹 서버 시작")
-    server_parser.add_argument("--host", default="0.0.0.0", help="바인드 주소")
+    server_parser.add_argument("--host", default="127.0.0.1,tailscale",
+                               help="바인드 주소, 쉼표로 여러 개 지정 가능. 'tailscale' 은 Tailscale IP "
+                                    "(기본: 127.0.0.1,tailscale / LAN 전체 공개 시 0.0.0.0 — 인증 없음 주의)")
     server_parser.add_argument("--port", type=int, default=8001, help="포트 번호")
 
     # cron 서브커맨드

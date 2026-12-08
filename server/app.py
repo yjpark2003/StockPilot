@@ -1015,9 +1015,76 @@ async def search_stocks(q: str = Query(..., min_length=1), market: str = Query("
     return {"results": [item for _, item in sorted(unique.items(), key=rank)[:10]], "lookup_failed": failed}
 
 
-def start_server(host: str = "0.0.0.0", port: int = 8001):
-    """서버 시작"""
-    uvicorn.run(app, host=host, port=port)
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+DEFAULT_HOST = "127.0.0.1,tailscale"
+
+
+def tailscale_ipv4() -> Optional[str]:
+    """이 기기의 Tailscale IPv4 주소. Tailscale 이 없거나 꺼져 있으면 None."""
+    import subprocess
+    try:
+        out = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    ip = out.stdout.strip().splitlines()[0] if out.returncode == 0 and out.stdout.strip() else ""
+    return ip or None
+
+
+def _is_tailscale_ip(host: str) -> bool:
+    import ipaddress
+    try:
+        return ipaddress.ip_address(host) in ipaddress.ip_network("100.64.0.0/10")
+    except ValueError:
+        return False
+
+
+def resolve_hosts(host: str) -> list[str]:
+    """쉼표로 구분된 바인드 주소를 해석한다. 'tailscale' 은 Tailscale IP 로 바뀐다."""
+    hosts = []
+    for item in (h.strip() for h in host.split(",")):
+        if not item:
+            continue
+        if item.lower() == "tailscale":
+            ip = tailscale_ipv4()
+            if ip is None:
+                print("[알림] Tailscale IP 를 찾지 못해 Tailscale 바인드를 건너뜁니다.", flush=True)
+                continue
+            item = ip
+        if item not in hosts:
+            hosts.append(item)
+    return hosts or ["127.0.0.1"]
+
+
+def start_server(host: str = DEFAULT_HOST, port: int = 8001):
+    """서버 시작
+
+    대시보드에는 인증이 없고 종목 등록·삭제, 수집 실행 같은 변경 API가 있으므로
+    기본값은 로컬(127.0.0.1)과 Tailscale IP(본인 tailnet 기기만 접근)에만 바인드한다.
+    LAN 전체 공개가 필요할 때만 명시적으로 --host 0.0.0.0 을 지정한다.
+    """
+    import socket
+
+    hosts = resolve_hosts(host)
+    for h in hosts:
+        if h not in LOOPBACK_HOSTS and not _is_tailscale_ip(h):
+            print(f"[경고] {h}:{port} 에 바인드합니다. 이 서버는 인증이 없어 같은 네트워크의 "
+                  "누구나 종목 설정 변경·수집 실행을 할 수 있습니다. 신뢰할 수 있는 네트워크에서만 사용하세요.",
+                  flush=True)
+
+    if len(hosts) == 1:
+        uvicorn.run(app, host=hosts[0], port=port)
+        return
+
+    sockets = []
+    for h in hosts:
+        family = socket.AF_INET6 if ":" in h else socket.AF_INET
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((h, port))
+        sock.set_inheritable(True)
+        sockets.append(sock)
+        print(f"INFO:     바인드: http://{'[' + h + ']' if family == socket.AF_INET6 else h}:{port}", flush=True)
+    uvicorn.Server(uvicorn.Config(app, port=port)).run(sockets=sockets)
 
 
 if __name__ == "__main__":
